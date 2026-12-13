@@ -14,7 +14,7 @@ type Screen = TUI & {
 type MouseMode = "hover" | "drag" | "off";
 
 function mouseControl(tui: Screen, snow: Snowfall) {
-	let mode: MouseMode = tui.mode === "fullscreen" ? "hover" : "off";
+	let mode: MouseMode = "off";
 	let previous = -1;
 	let last = 0;
 	let groundRow = -1;
@@ -207,6 +207,12 @@ function attach(tui: Screen, snow: Snowfall, mouse: ReturnType<typeof mouseContr
 export default function snowfall(pi: ExtensionAPI) {
 	let snow: Snowfall | undefined;
 	let mouse: ReturnType<typeof mouseControl> | undefined;
+	let hasUserMessage = false;
+	let mouseMode: MouseMode = "off";
+	function setMouseMode(mode: MouseMode) {
+		mouseMode = mode;
+		mouse?.set(mode);
+	}
 	function enable(ctx: ExtensionContext, enabled: boolean) {
 		if (!ctx.hasUI) return;
 		if (enabled) {
@@ -215,6 +221,7 @@ export default function snowfall(pi: ExtensionAPI) {
 			ctx.ui.setWidget("pi-snowfall", (tui, theme) => {
 				field.lightTheme = theme.name === "light";
 				mouse = mouseControl(tui, field);
+				mouse.set(mouseMode);
 				return attach(tui, field, mouse);
 			});
 		} else {
@@ -223,7 +230,19 @@ export default function snowfall(pi: ExtensionAPI) {
 			ctx.ui.setWidget("pi-snowfall", undefined);
 		}
 	}
-	pi.on("session_start", (_, ctx) => enable(ctx, true));
+	pi.on("session_start", (_, ctx) => {
+		if (!ctx.hasUI) return;
+		hasUserMessage = ctx.sessionManager.getBranch().some(
+			entry => entry.type === "message" && entry.message.role === "user",
+		);
+		mouseMode = hasUserMessage ? "off" : "hover";
+		enable(ctx, true);
+	});
+	pi.on("message_start", ({ message }) => {
+		if (hasUserMessage || message.role !== "user") return;
+		hasUserMessage = true;
+		setMouseMode("off");
+	});
 	pi.on("session_shutdown", (_, ctx) => enable(ctx, false));
 	pi.registerCommand("snow", {
 		description: "切换飘雪、清除积雪或设置鼠标扬雪",
@@ -234,10 +253,10 @@ export default function snowfall(pi: ExtensionAPI) {
 				case "off": enable(ctx, false); break;
 				case "clear": snow?.clear(); break;
 				case "hover": case "drag":
+					setMouseMode(args.trim() === "hover" ? "hover" : "drag");
 					if (!snow) enable(ctx, true);
-					mouse?.set(args.trim() === "hover" ? "hover" : "drag");
 					break;
-				case "static": mouse?.set("off"); break;
+				case "static": setMouseMode("off"); break;
 				default: ctx.ui.notify("用法 /snow [on|off|clear|hover|drag|static]", "info");
 			}
 		},

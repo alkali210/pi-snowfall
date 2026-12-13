@@ -2,6 +2,7 @@
 const bits = [1, 8, 2, 16, 4, 32, 64, 128];
 const darkPalette = [110, 152, 195, 231];
 const lightPalette = [110, 74, 68, 25];
+const meltInterval = 180; // seconds of animation per layer in each dot column
 type Flake = { x: number; y: number; speed: number; phase: number };
 type Spray = { x: number; altitude: number; vx: number; vy: number };
 
@@ -10,11 +11,13 @@ export class Snowfall {
 	private flakes: Flake[] = [];
 	private spray: Spray[] = [];
 	private depth: number[] = [];
+	private meltAt: number[][] = [];
 	private height = 0;
 	private time = 0;
 
 	clear() {
 		this.depth.fill(0);
+		for (const times of this.meltAt) times.length = 0;
 		this.spray.length = 0;
 	}
 
@@ -23,6 +26,7 @@ export class Snowfall {
 		for (let offset = -radius; offset <= radius && this.spray.length < 240; offset++) {
 			const x = column * 2 + offset;
 			if (!this.depth[x]) continue;
+			this.meltAt[x].pop();
 			const lift = 1 - Math.abs(offset) / (radius + 1);
 			this.spray.push({
 				x, altitude: this.depth[x]--,
@@ -44,10 +48,17 @@ export class Snowfall {
 			if (this.depth[x] <= Math.min(left, right)) break;
 			x += left < right ? -1 : 1;
 		}
-		if (this.depth[x] < 7) this.depth[x]++;
+		if (this.depth[x] < 7) {
+			// Stagger neighboring columns and melt the oldest layer first.
+			const times = this.meltAt[x];
+			const earliest = this.time + meltInterval + Math.random() * 120;
+			times.push(Math.max(earliest, (times.at(-1) ?? 0) + meltInterval));
+			this.depth[x]++;
+		}
 		else {
 			for (let j = Math.max(0, x - 4); j <= Math.min(x + 4, this.depth.length - 1); j++) {
 				this.depth[j] = Math.max(0, this.depth[j] - (Math.abs(j - x) < 3 ? 2 : 1));
+				this.meltAt[j].splice(this.depth[j]);
 			}
 		}
 	}
@@ -57,7 +68,18 @@ export class Snowfall {
 		const height = rows * 4;
 		this.time += seconds;
 		this.depth.length = Math.min(width, this.depth.length);
-		while (this.depth.length < width) this.depth.push(0);
+		this.meltAt.length = this.depth.length;
+		while (this.depth.length < width) {
+			this.depth.push(0);
+			this.meltAt.push([]);
+		}
+		for (let x = 0; x < width; x++) {
+			const times = this.meltAt[x];
+			if (times.length && times[0] <= this.time) {
+				times.shift();
+				this.depth[x]--;
+			}
+		}
 		const count = Math.ceil(columns * rows / 29);
 		this.flakes.length = Math.min(count, this.flakes.length);
 		if (height !== this.height) {
@@ -90,17 +112,17 @@ export class Snowfall {
 		for (let i = this.spray.length - 1; i >= 0; i--) {
 			const p = this.spray[i];
 			p.x += p.vx * seconds;
-			if (p.x < 0 || p.x >= width) {
-				p.x = Math.max(0, Math.min(width - 1, p.x));
-				p.vx *= -0.5;
-			}
 			p.altitude += (p.vy - 22 * seconds) * seconds;
 			p.vy -= 44 * seconds;
+			if (p.x < 0 || p.x >= width || p.altitude >= height) {
+				this.spray.splice(i, 1);
+				continue;
+			}
 			const x = Math.floor(p.x);
 			if (p.vy < 0 && p.altitude <= this.depth[x] + 0.5) {
 				this.land(x);
 				this.spray.splice(i, 1);
-			} else if (p.altitude < height) {
+			} else {
 				dot(x, height - 1 - Math.floor(p.altitude), p.vy > 0 ? 3 : 2);
 			}
 		}

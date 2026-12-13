@@ -4,6 +4,9 @@ import { compositeTuiLine, CURSOR_MARKER, stripTerminalSequences, visibleWidth, 
 import snowfall from "./index.ts";
 import { Snowfall } from "./snowfall.ts";
 
+const emptySession = { getBranch: () => [] };
+const userMessage = { type: "message", message: { role: "user" } };
+
 for (const hardware of [true, false]) {
 	test("regular mode restores cursor before committing snow, hardware=" + hardware, t => {
 		const writes = [];
@@ -18,7 +21,7 @@ for (const hardware of [true, false]) {
 		const render = tui.doRender;
 		const events = {};
 		let widget;
-		const ctx = { hasUI: true, ui: { setWidget(key, factory) {
+		const ctx = { hasUI: true, sessionManager: emptySession, ui: { setWidget(key, factory) {
 			widget?.dispose();
 			widget = factory?.(tui, { name: "dark" });
 		} } };
@@ -96,6 +99,44 @@ test("adjacent full cells keep distinct, stable shades in both themes", t => {
 	}
 });
 
+test("old snow melts gradually without resetting the clock on fresh snowfall", t => {
+	t.mock.method(Math, "random", () => 0.5);
+	const snow = new Snowfall();
+	snow.frame(1, 10, 0);
+	// Isolate the snowpack from incoming flakes.
+	snow.flakes[0].speed = 0;
+	snow.land(0);
+	snow.land(1);
+	const advance = seconds => {
+		for (let i = 0; i < seconds * 8; i++) snow.frame(1, 10, 0.125);
+	};
+	advance(239);
+	snow.land(0);
+	assert.deepEqual(snow.depth, [2, 1]);
+	advance(1);
+	assert.deepEqual(snow.depth, [1, 0]);
+	advance(239);
+	assert.deepEqual(snow.depth, [0, 0]);
+	snow.land(0);
+	snow.clear();
+	advance(241);
+	assert.deepEqual(snow.depth, [0, 0]);
+});
+
+test("spray leaving either side or the top disappears without landing", t => {
+	t.mock.method(Math, "random", () => 0.5);
+	const snow = new Snowfall();
+	snow.frame(8, 4, 0);
+	snow.spray.push(
+		{ x: 0, altitude: 2, vx: -4, vy: 10 },
+		{ x: 15, altitude: 2, vx: 12, vy: 10 },
+		{ x: 8, altitude: 15, vx: 0, vy: 20 },
+	);
+	snow.frame(8, 4, 0.1);
+	assert.equal(snow.spray.length, 0);
+	assert.ok(snow.depth.every(d => d === 0));
+});
+
 test("swept snow lifts, falls back and clears", t => {
 	t.mock.method(Math, "random", () => 0.5);
 	const snow = new Snowfall();
@@ -123,19 +164,21 @@ for (const Renderer of [TuiMainScreen, TuiAltScreen]) {
 		const full = tui.mode === "fullscreen";
 		if (full) tui.altScreenActive = true;
 		const sweep = t.mock.method(Snowfall.prototype, "sweep");
+		const events = {};
 		let command, widget;
-		const ctx = { hasUI: true, ui: { setWidget(key, factory) {
+		const ctx = { hasUI: true, sessionManager: emptySession, ui: { setWidget(key, factory) {
 			widget?.dispose();
 			widget = factory?.(tui, { name: "dark" });
 			if (widget) tui.addChild(widget);
 		} } };
 		snowfall({
-			on(name, fn) { if (name === "session_start") fn({}, ctx); },
+			on(name, fn) { events[name] = fn; },
 			registerCommand(name, options) { command = options.handler; },
 		});
+		events.session_start({}, ctx);
 		t.after(() => widget?.dispose());
 		tui.addChild({ render: () => [CURSOR_MARKER + "> "], invalidate() {} });
-		if (!full) await command("hover", ctx);
+		if (!full) assert.ok(writes.some(data => data.includes("\x1b[?1003h")));
 		tui.renderNow();
 		await Promise.resolve();
 		if (!full) {
@@ -149,26 +192,44 @@ for (const Renderer of [TuiMainScreen, TuiAltScreen]) {
 		assert.equal(sweep.mock.callCount(), 0);
 		motion(35, 4, y);
 		assert.deepEqual(sweep.mock.calls[0].arguments, [3, 0, false]);
+		events.message_start({ message: { role: "assistant" } }, ctx);
+		motion(32, 5, y);
+		assert.deepEqual(sweep.mock.calls[1].arguments, [4, 1, true]);
+		events.message_start(userMessage, ctx);
+		if (!full) assert.ok(writes.at(-1).includes("\x1b[?1006l"));
+		widget.handleMouse({ type: "move", x: 7 });
+		assert.equal(sweep.mock.callCount(), 2);
 		await command("drag", ctx);
+		events.message_start(userMessage, ctx);
 		motion(35, 5, y);
-		assert.equal(sweep.mock.callCount(), 1);
+		assert.equal(sweep.mock.callCount(), 2);
 		motion(32, 6, y);
-		assert.deepEqual(sweep.mock.calls[1].arguments, [5, 0, true]);
+		assert.deepEqual(sweep.mock.calls[2].arguments, [5, 0, true]);
 		await command("static", ctx);
 		if (!full) assert.ok(writes.at(-1).includes("\x1b[?1006l"));
+		events.session_shutdown({}, ctx);
+		writes.length = 0;
+		ctx.sessionManager = { getBranch: () => [userMessage] };
+		events.session_start({}, ctx);
+		widget.handleMouse({ type: "move", x: 8 });
+		assert.equal(sweep.mock.callCount(), 3);
+		assert.equal(writes.length, 0);
 	});
 }
 
 for (const Renderer of [TuiMainScreen, TuiAltScreen]) {
 	test(Renderer.name + " preserves content, handles resize and detaches", async t => {
 		t.mock.method(Math, "random", () => 0.5);
-		const tui = new Renderer({ rows: 20, columns: 80 });
+		const tui = new Renderer({ rows: 20, columns: 80, write() {} });
+		// This fixture draws manually and has no running terminal loop.
+		t.mock.method(tui, "requestRender", () => {});
 		const render = tui.render;
 		const composite = tui.compositeOverlays;
 		const events = {};
 		let command, widget;
 		const ctx = {
 			hasUI: true,
+			sessionManager: emptySession,
 			ui: {
 				setWidget(key, factory) {
 					widget?.dispose();
