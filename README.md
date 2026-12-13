@@ -2,6 +2,10 @@
 
 给 pi 的交互式终端加上像素雪。雪花随风飘过对话区的空行和行尾，落在输入框上方的两行里。积雪会沿坡面滑落，堆满的地方会逐渐消融。
 
+<p align="center">
+  <img width="904" height="576" alt="screenshot" src="https://github.com/user-attachments/assets/ec8a0f87-e88a-4af0-b569-f82866805088" />
+</p>
+
 ## 试用与安装
 
 在本仓库根目录运行一次，退出后不保留扩展：
