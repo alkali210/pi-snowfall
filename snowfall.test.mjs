@@ -59,7 +59,7 @@ test("landed pixels stay in the bottom two rows, melt and clear", t => {
 		assert.ok(visibleWidth(frame(5, 0)) <= 4);
 	}
 	const frame = snow.frame(4, 6, 0);
-	assert.match(frame(5, 0), /[▁-▇]|\x1b\[48;5;/);
+	assert.match(frame(5, 0), /[▁-▇]|\x1b\[48;2;/);
 	snow.clear();
 	const cleared = snow.frame(4, 6, 0);
 	assert.equal(cleared(5, 0), "");
@@ -76,27 +76,110 @@ test("snow above the first row always sits on a full background cell", t => {
 		if (!/[▁-▇]/.test(upper)) continue;
 		levels.add(upper);
 		const lower = compositeTuiLine("", frame(2, 0), 0, 1, 2);
-		assert.match(frame(1, 0), /\x1b\[38;5;231m/);
-		const base = "▁▂▃".includes(upper) ? 195 : 152;
-		assert.ok(lower.includes("\x1b[48;5;" + base + "m "));
+		const rgb = frame(1, 0).match(/^\x1b\[38;2;([\d;]+)m/)[1];
+		assert.ok(lower.includes("\x1b[48;2;" + rgb + "m "));
 		assert.equal(visibleWidth(lower), 2);
 	}
 	assert.equal(levels.size, 6);
 });
 
-test("adjacent full cells keep distinct, stable shades in both themes", t => {
-	t.mock.method(Math, "random", () => 0.1);
-	const snow = new Snowfall();
-	snow.frame(3, 4, 0);
-	snow.depth.fill(4);
-	for (const [light, white, ice] of [[false, 231, 195], [true, 25, 68]]) {
-		snow.lightTheme = light;
-		const row = snow.frame(3, 4, 0)(3, 0);
-		assert.ok(row.includes("\x1b[48;5;" + white + "m  "));
-		assert.ok(row.includes("\x1b[48;5;" + ice + "m "));
-		assert.equal(snow.frame(3, 4, 0)(3, 0), row);
-		assert.equal(visibleWidth(row), 3);
+function accumulate(snow, layers) {
+	for (let i = 0; i < layers; i++) {
+		for (let x = 0; x < snow.piles.length; x++) snow.land(x);
 	}
+}
+
+test("deep snow forms stable irregular patches with independent layers", t => {
+	let seed = 123;
+	t.mock.method(Math, "random", () => (seed = seed * 16807 % 2147483647) / 2147483647);
+	const snow = new Snowfall();
+	const width = 120;
+	snow.frame(width, 8, 0);
+	accumulate(snow, 7);
+	for (const light of [false, true]) {
+		snow.lightTheme = light;
+		const frame = snow.frame(width, 8, 0);
+		const row = frame(7, 0);
+		assert.equal(snow.frame(width, 8, 0)(7, 0), row);
+		assert.equal(visibleWidth(row), width);
+		assert.match(row, /m  /);
+		const shades = new Set();
+		let different = 0;
+		for (let x = 0; x < width; x++) {
+			const surface = frame(6, x).match(/^\x1b\[38;2;([\d;]+)m/)[1];
+			const base = frame(7, x).match(/^\x1b\[48;2;([\d;]+)m/)[1];
+			if (base !== surface) different++;
+			shades.add(surface);
+		}
+		assert.ok(different > 0);
+		assert.ok(shades.size >= 3);
+	}
+});
+
+test("pi renders both colors inside one full cell even when both row surfaces are white", t => {
+	let roll = 0.75;
+	t.mock.method(Math, "random", () => roll);
+	const snow = new Snowfall();
+	snow.backgroundOnly = false;
+	snow.frame(1, 8, 0);
+	accumulate(snow, 2);
+	roll = 0.1;
+	accumulate(snow, 4);
+	const frame = snow.frame(1, 8, 0);
+	const lower = compositeTuiLine("", frame(7, 0), 0, 1, 2);
+	assert.match(frame(6, 0), /38;2;255;255;255m/);
+	assert.match(lower, /\x1b\[48;2;255;255;255m\x1b\[38;2;237;247;249m▄/);
+	assert.equal(visibleWidth(lower), 2);
+});
+
+test("contrast-safe full cells use only backgrounds before and after old layers melt", t => {
+	let roll = 0.1;
+	t.mock.method(Math, "random", () => roll);
+	const snow = new Snowfall();
+	assert.equal(snow.backgroundOnly, true);
+	snow.frame(16, 8, 0);
+	for (const flake of snow.flakes) flake.speed = 0;
+	accumulate(snow, 2);
+	roll = 0.95;
+	accumulate(snow, 2);
+	roll = 0.1;
+	accumulate(snow, 2);
+	for (let step = 0; step <= 4000; step++) {
+		const frame = snow.frame(16, 8, 0.1);
+		if (step % 100) continue;
+		const row = frame(7, 0);
+		assert.match(row, /^\x1b\[48;2;237;247;249m {16}\x1b\[49m$/);
+		assert.equal(stripTerminalSequences(compositeTuiLine("", row, 0, 16, 17)), " ".repeat(17));
+	}
+	assert.ok(snow.piles.every(p => p.length === 4));
+	snow.backgroundOnly = false;
+	assert.match(snow.frame(16, 8, 0)(7, 0), /▄/);
+});
+
+test("sweeping reveals the previous surface and returning snow leaves buried colors intact", t => {
+	let roll = 0.1;
+	t.mock.method(Math, "random", () => roll);
+	const snow = new Snowfall();
+	snow.frame(1, 8, 0);
+	accumulate(snow, 4);
+	roll = 0.95;
+	accumulate(snow, 1);
+	const before = snow.frame(1, 8, 0);
+	assert.match(before(6, 0), /38;2;211;235;238m/);
+	assert.match(before(7, 0), /48;2;255;255;255m/);
+	roll = 0.75;
+	accumulate(snow, 1);
+	assert.match(snow.frame(1, 8, 0)(6, 0), /38;2;237;247;249m/);
+	snow.sweep(0, 1, true);
+	assert.equal(snow.frame(1, 8, 0)(6, 0), before(6, 0));
+	for (const p of snow.spray) Object.assign(p, { vx: 0, vy: -5 });
+	roll = 0.995;
+	const after = snow.frame(1, 8, 0.1);
+	assert.match(after(6, 0), /38;2;175;215;215m/);
+	assert.equal(after(7, 0), before(7, 0));
+	assert.deepEqual(snow.piles[0].map(g => g.shade), [4, 4, 4, 4, 6, 7]);
+	snow.clear();
+	assert.ok(snow.piles.every(p => !p.length));
 });
 
 test("old snow melts gradually without resetting the clock on fresh snowfall", t => {
@@ -112,15 +195,16 @@ test("old snow melts gradually without resetting the clock on fresh snowfall", t
 	};
 	advance(239);
 	snow.land(0);
-	assert.deepEqual(snow.depth, [2, 1]);
+	const depths = () => snow.piles.map(p => p.length);
+	assert.deepEqual(depths(), [2, 1]);
 	advance(1);
-	assert.deepEqual(snow.depth, [1, 0]);
+	assert.deepEqual(depths(), [1, 0]);
 	advance(239);
-	assert.deepEqual(snow.depth, [0, 0]);
+	assert.deepEqual(depths(), [0, 0]);
 	snow.land(0);
 	snow.clear();
 	advance(241);
-	assert.deepEqual(snow.depth, [0, 0]);
+	assert.deepEqual(depths(), [0, 0]);
 });
 
 test("spray leaving either side or the top disappears without landing", t => {
@@ -134,15 +218,15 @@ test("spray leaving either side or the top disappears without landing", t => {
 	);
 	snow.frame(8, 4, 0.1);
 	assert.equal(snow.spray.length, 0);
-	assert.ok(snow.depth.every(d => d === 0));
+	assert.ok(snow.piles.every(p => !p.length));
 });
 
 test("swept snow lifts, falls back and clears", t => {
 	t.mock.method(Math, "random", () => 0.5);
 	const snow = new Snowfall();
 	snow.frame(24, 20, 0);
-	snow.depth.fill(2);
-	const mass = () => snow.depth.reduce((a, b) => a + b, 0);
+	accumulate(snow, 2);
+	const mass = () => snow.piles.reduce((a, p) => a + p.length, 0);
 	snow.sweep(12, 1, true);
 	assert.equal(mass(), 96 - 11);
 	for (let i = 0; i < 6; i++) snow.frame(24, 20, 0.1);

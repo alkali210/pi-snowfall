@@ -209,6 +209,7 @@ export default function snowfall(pi: ExtensionAPI) {
 	let mouse: ReturnType<typeof mouseControl> | undefined;
 	let hasUserMessage = false;
 	let mouseMode: MouseMode = "off";
+	let backgroundOnly = true;
 	function setMouseMode(mode: MouseMode) {
 		mouseMode = mode;
 		mouse?.set(mode);
@@ -217,6 +218,7 @@ export default function snowfall(pi: ExtensionAPI) {
 		if (!ctx.hasUI) return;
 		if (enabled) {
 			const field = new Snowfall();
+			field.backgroundOnly = backgroundOnly;
 			snow = field;
 			ctx.ui.setWidget("pi-snowfall", (tui, theme) => {
 				field.lightTheme = theme.name === "light";
@@ -252,12 +254,17 @@ export default function snowfall(pi: ExtensionAPI) {
 				case "on": if (!snow) enable(ctx, true); break;
 				case "off": enable(ctx, false); break;
 				case "clear": snow?.clear(); break;
+				case "safe": case "dual":
+					backgroundOnly = args.trim() === "safe";
+					if (snow) snow.backgroundOnly = backgroundOnly;
+					else enable(ctx, true);
+					break;
 				case "hover": case "drag":
 					setMouseMode(args.trim() === "hover" ? "hover" : "drag");
 					if (!snow) enable(ctx, true);
 					break;
 				case "static": setMouseMode("off"); break;
-				default: ctx.ui.notify("用法 /snow [on|off|clear|hover|drag|static]", "info");
+				default: ctx.ui.notify("用法 /snow [on|off|clear|hover|drag|static|safe|dual]", "info");
 			}
 		},
 	});
